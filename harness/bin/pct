@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# Mock für `pct` – steuert den Installationsfluss über State-Dateien.
+set -u
+STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
+mkdir -p "$STATE"
+LOG="$STATE/pct.log"
+touch "$LOG"
+cmd="${1:-}"; shift || true
+echo "pct $cmd $*" >> "$LOG"
+
+get_ev() {
+    local key="$1" a
+    for a in "${EXEC_ARGS[@]:-}"; do
+        case "$a" in "$key="*) printf '%s' "${a#*=}"; return 0 ;; esac
+    done
+    return 1
+}
+
+get_old() {
+    local key="$1"
+    if [[ -f "$STATE/install_env" ]]; then
+        sed -n "s/^${key}='\(.*\)'/\1/p" "$STATE/install_env" | head -1
+    fi
+}
+
+case "$cmd" in
+    list)
+        if [[ -f "$STATE/ct_list" ]]; then cat "$STATE/ct_list"; fi
+        exit 0 ;;
+    create)
+        if [[ -f "$STATE/create_fail" ]]; then
+            echo "create failed (mock)" >&2
+            exit 1
+        fi
+        id="${1:-}"
+        hostname=""
+        prev=""
+        for a in "$@"; do
+            if [[ "$prev" == "--hostname" ]]; then hostname="$a"; fi
+            prev="$a"
+        done
+        touch "$STATE/ct_list"
+        echo "$id running ${hostname:-woocommerce}" >> "$STATE/ct_list"
+        exit 0 ;;
+    status)
+        id="${1:-}"
+        if [[ -f "$STATE/ct_list" ]] && grep -q "^${id} " "$STATE/ct_list"; then
+            if grep -q "^${id} stopped" "$STATE/ct_list"; then
+                echo "status: stopped"
+            else
+                echo "status: running"
+            fi
+            exit 0
+        fi
+        echo "Container '$id' does not exist" >&2
+        exit 2 ;;
+    start)
+        id="${1:-}"
+        if [[ -f "$STATE/ct_list" ]]; then
+            awk -v id="$id" '$1==id {$2="running"} {print}' "$STATE/ct_list" > "$STATE/ct_list.tmp" && mv "$STATE/ct_list.tmp" "$STATE/ct_list"
+        fi
+        echo "startet"
+        exit 0 ;;
+    stop)
+        id="${1:-}"
+        if [[ -f "$STATE/ct_list" ]]; then
+            awk -v id="$id" '$1==id {$2="stopped"} {print}' "$STATE/ct_list" > "$STATE/ct_list.tmp" && mv "$STATE/ct_list.tmp" "$STATE/ct_list"
+        fi
+        exit 0 ;;
+    destroy)
+        id="${1:-}"
+        if [[ -f "$STATE/ct_list" ]]; then
+            grep -v "^$id " "$STATE/ct_list" > "$STATE/ct_list.tmp" || true
+            mv "$STATE/ct_list.tmp" "$STATE/ct_list"
+        fi
+        exit 0 ;;
+    push)
+        exit 0 ;;
+    pull)
+        dst="${3:-}"
+        if [[ -n "$dst" ]]; then printf 'mock-backup-content\n' > "$dst"; fi
+        exit 0 ;;
+    exec)
+        shift || true   # CT-ID
+        EXEC_ARGS=("$@")
+        args="$*"
+        case "$args" in
+            *"hostname -I"*)
+                if [[ -f "$STATE/ct_ip" ]]; then cat "$STATE/ct_ip"; else echo "${HARNESS_CT_IP:-10.0.0.77}"; fi
+                ;;
+            *"setup-inner.sh"*)
+                touch "$STATE/inner-run"
+                : > "$STATE/inner-env.log"
+                for a in "${EXEC_ARGS[@]}"; do
+                    case "$a" in WC_*) echo "$a" >> "$STATE/inner-env.log" ;; esac
+                done
+                mode=$(get_ev WC_MODE || true)
+                port=$(get_ev WC_PORT || true)
+                base=$(get_ev WC_BASE_URL || true)
+                root=$(get_ev WC_ROOT_URL || true)
+                title=$(get_ev WC_SITE_TITLE || true)
+                ausr=$(get_ev WC_ADMIN_USER || true)
+                amail=$(get_ev WC_ADMIN_EMAIL || true)
+                apw=$(get_ev WC_ADMIN_PASSWORD || true)
+                dbpw=$(get_ev WC_DB_PASSWORD || true)
+                loc=$(get_ev WC_LOCALE || true)
+                tz=$(get_ev WC_TIMEZONE || true)
+                demo=$(get_ev WC_DEMO_PRODUCTS || true)
+                # Bestehende Werte übernehmen, wenn nicht übergeben (Update/Re-Run)
+                [[ -n "$port" ]]  || port=$(get_old STORED_PORT || true)
+                [[ -n "$root" ]]  || root=$(get_old STORED_ROOT_URL || true)
+                [[ -n "$title" ]] || title=$(get_old STORED_TITLE || true)
+                [[ -n "$ausr" ]]  || ausr=$(get_old STORED_ADMIN_USER || true)
+                [[ -n "$amail" ]] || amail=$(get_old STORED_ADMIN_EMAIL || true)
+                [[ -n "$apw" ]]   || apw=$(get_old STORED_ADMIN_PASSWORD || true)
+                [[ -n "$dbpw" ]]  || dbpw=$(get_old STORED_DB_PASSWORD || true)
+                [[ -n "$loc" ]]   || loc=$(get_old STORED_LOCALE || true)
+                [[ -n "$tz" ]]    || tz=$(get_old STORED_TIMEZONE || true)
+                [[ -n "$demo" ]]  || demo=$(get_old STORED_DEMO || true)
+                wpv=$(get_old STORED_WP_VERSION || true); [[ -n "$wpv" ]] || wpv="${HARNESS_WP_VERSION:-7.2}"
+                wcv=$(get_old STORED_WC_VERSION || true); [[ -n "$wcv" ]] || wcv="${HARNESS_WC_VERSION:-11.4.1}"
+                echo "${mode:-install}" > "$STATE/inner-mode"
+                cat > "$STATE/install_env" <<ENV
+STORED_PORT='${port}'
+STORED_TITLE='${title}'
+STORED_ADMIN_USER='${ausr}'
+STORED_ADMIN_EMAIL='${amail}'
+STORED_ADMIN_PASSWORD='${apw}'
+STORED_DB_PASSWORD='${dbpw}'
+STORED_LOCALE='${loc}'
+STORED_TIMEZONE='${tz}'
+STORED_ROOT_URL='${root}'
+STORED_PHP_SVC='php8.4-fpm'
+STORED_WP_VERSION='${wpv}'
+STORED_WC_VERSION='${wcv}'
+STORED_DEMO='${demo:-1}'
+ENV
+                exit 0 ;;
+            *"systemctl is-active --quiet"*)
+                fail="${HARNESS_FAIL_SERVICE:-}"
+                if [[ -f "$STATE/fail_service" ]]; then fail=$(cat "$STATE/fail_service"); fi
+                if [[ -n "$fail" ]]; then
+                    for a in "${EXEC_ARGS[@]}"; do
+                        if [[ "$a" == "$fail" ]]; then exit 3; fi
+                    done
+                fi
+                if [[ -f "$STATE/svc" && "$(cat "$STATE/svc")" == "failed" ]]; then exit 3; fi
+                exit 0 ;;
+            *"php8.3-fpm"*|*"php8.4-fpm"*)
+                echo "php8.4-fpm"
+                exit 0 ;;
+            *"mariadb-dump"*)
+                touch "$STATE/backup-run"
+                exit 0 ;;
+            *"install.env"*)
+                key=$(printf '%s\n' "$args" | grep -oE 'STORED_[A-Z_]+' | head -1)
+                if [[ -n "$key" && -f "$STATE/install_env" ]]; then
+                    sed -n "s/^${key}='\(.*\)'/\1/p" "$STATE/install_env"
+                fi
+                exit 0 ;;
+            *"getent hosts"*)
+                if [[ "$(cat "$STATE/dnsfail" 2>/dev/null || echo 0)" == "1" && ! -f "$STATE/dnsfix" ]]; then
+                    exit 2
+                fi
+                exit 0 ;;
+            *"resolv.conf"*)
+                if [[ "$args" == *"nameserver"* ]]; then touch "$STATE/dnsfix"; fi
+                exit 0 ;;
+            *"dhclient-enter-hooks"*)
+                touch "$STATE/dnsfix"
+                exit 0 ;;
+            *"journalctl"*|*"Setup-Log"*)
+                echo "(mock-journal)"
+                exit 0 ;;
+            *"sh -c"*|*"systemctl status"*|*"nginx -t"*)
+                echo "(mock-diagnose)"
+                exit 0 ;;
+            *)
+                exit 0 ;;
+        esac
+        exit 0 ;;
+esac
+exit 0

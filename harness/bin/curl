@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -u
+STATE="${HARNESS_STATE:?HARNESS_STATE fehlt}"
+mkdir -p "$STATE"
+echo "curl $*" >> "$STATE/curl.log"
+out=""
+url=""
+prev=""
+for a in "$@"; do
+    if [[ "$prev" == "-o" ]]; then out="$a"; fi
+    if [[ "$a" == http://* || "$a" == https://* ]]; then url="$a"; fi
+    prev="$a"
+done
+# Datei-Download (z. B. SSH-Key) – alles außer IP-basierten HTTP-Checks
+if [[ -n "$out" && ! "$url" =~ ^http://[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    printf 'ssh-ed25519 AAAAMockKey harness@local\n' > "$out"
+    exit 0
+fi
+if [[ "$url" == */wp-login.php ]]; then
+    code=$(cat "$STATE/login_code" 2>/dev/null || echo 200)
+    if [[ -f "$STATE/login_body" ]]; then
+        body=$(cat "$STATE/login_body")
+    else
+        body='<!doctype html><html><head><title>Anmelden – WordPress</title></head><body><form><input name="user_login" id="user_login"><input name="user_pass" type="password"></form></body></html>'
+    fi
+else
+    code=$(cat "$STATE/host_code" 2>/dev/null || echo 200)
+    if [[ -f "$STATE/host_body" ]]; then
+        body=$(cat "$STATE/host_body")
+    else
+        body='<!doctype html><html><head><title>Mein Shop</title></head><body class="woocommerce"><h1>Mein Shop</h1><div class="wp-content">WooCommerce</div></body></html>'
+    fi
+fi
+printf '%s\n%s' "$body" "$code"
+exit 0
