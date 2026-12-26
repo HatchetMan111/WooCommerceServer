@@ -112,7 +112,7 @@ Default: **2 vCPU, 2048 MB RAM, 1024 MB Swap, 6 GB Disk** (Debian 13 + nginx/PHP
 ## Nach dem Paste: Schritt für Schritt
 
 1. Das Script zeigt **Template**, **Storage-Wahl**, **CT-ID/Passwort** und startet die Installation (keine Rückfragen, Defaults aus Optionen/Env).
-2. Im Container laufen Paketinstallation, WordPress-/WooCommerce-Einrichtung und PWA-Setup (typisch 2–4 Minuten).
+2. Im Container laufen Paketinstallation, WordPress-/WooCommerce-Einrichtung und PWA-Setup (typisch 4–8 Minuten, im Live-Test 5:50 min).
 3. Am Ende erscheint die grüne Zusammenfassung mit **Shop-URL**, **Admin-URL**, **Admin-Benutzer/Passwort**, **Root-Passwort** und **Versionen**.
 4. Shop öffnen, Admin-Login testen, Admin-Passwort ändern.
 5. Unter **WooCommerce → Einstellungen** Zahlungsarten, Versand, Steuern und Shop-Adresse konfigurieren; SMTP-Plugin für E-Mails einrichten; Demo-Produkte löschen (falls nicht `--no-demo-products`).
@@ -171,6 +171,7 @@ bash -c "$(wget --no-cache --no-cookies -qLO - https://raw.githubusercontent.com
 | E-Mail | PHP `mail()` ohne MTA funktioniert nicht zuverlässig → SMTP-Plugin einrichten |
 | HTTPS/PWA | Service Worker/Install-Prompt nur über HTTPS oder `localhost`; LAN-HTTP = eingeschränkt (Manifest/Icons ok) |
 | Update „No themes updated“ | WordPress-Bundled-Themes melden höhere Version → wird im Update toleriert |
+| DB-Meldung bei Erstaktivierung | Beim ersten `woocommerce`-Aktivieren erscheint einmalig `Table 'wp_woocommerce_attribute_taxonomies' doesn't exist` (WooCommerce legt die Tabellen erst im Aktivierungs-Hook an) – harmlos, Plugin wird aktiv und der Shop läuft |
 | WP-CLI im `pct exec` | liegt unter `/usr/local/bin`; Host nutzt `wp` nur im Inner-Script mit vollem PATH, Server-Status liest `install.env` |
 | Datenbank/Charset | utf8mb4/utf8mb4_unicode_ci; Zeitzone/Sprache in WP und PHP konfiguriert |
 | Kein Docker | bewusst natives nginx/PHP/MariaDB im LXC – niedriger Overhead, einfache Backups |
@@ -190,13 +191,19 @@ BASE_URL=http://localhost:18080 SHOTS_DIR=/tmp/wc-shots python3 harness/pwa_chec
 
 Der Harness nutzt `unshare -rm` (Root-Mapping), gemockte `pct`/`pvesm`/`pveam`/`pvesh`/`qm`/`curl`/`openssl`/`uname`/`sleep` und prüft u. a. `pvesm`-KiB- und Byte-Formate, inaktive Storages, Arch-Filter, VM-ID-Kollisionen, `--force`, Update-Erhalt, Fehlerkette mit Phase/CTID.
 
-**Live-Test-Nachweis** (wird nach dem Test über den veröffentlichten GitHub-One-Liner hier ergänzt):
+**Live-Test-Nachweis** (26.12.2026, über den **veröffentlichten** GitHub-One-Liner auf ProxSmartHome):
 
-- Host: ProxSmartHome (`10.120.1.11`), Proxmox VE 9.1.1
-- Container: CT 100 `woocommerce`, `10.120.1.177:80`, unprivileged, `onboot: 1`, Storage `local` (6 GB, dir-Storage wegen Thin-Pool-Reserve), Debian 13 / PHP 8.4 / MariaDB 11.8
-- WordPress 7.2, WooCommerce 11.4.1, Storefront 4.6.2
-- Mock-Harness: 237/237; UI-Check: 0 Probleme (Mobile 320–430 px, Desktop 1024–1920 px, Admin, Shop-Flow); PWA-Check: Service Worker, Cache und Offline-Fallback OK
-- Reboot-Test, Update-Test, Backup (36 MB), Status und Logs: siehe nachfolgender Abschnitt
+- **Umgebung:** ProxSmartHome (`10.120.1.11`), Proxmox VE 9.1.1; getesteter Installer-Stand: Commit `891ac9a`, `install/woocommerce.sh` SHA-256 `528f80cc…` (lokal, per curl und per `wget` auf dem Host identisch).
+- **Frischinstallation** mit `-- --force --yes`: **Exit 0**, 15:30:23–15:36:13 (5:50 min), 705 Log-Zeilen; Template `local:debian-13-standard_13.6-1_amd64.tar.zst`, Storage `local` (dir, 6 GB), CT 100 `woocommerce`, `10.120.1.132:80`, unprivileged, `onboot: 1`.
+- **Versionen im Container:** Debian 13 (trixie), PHP 8.4.29, MariaDB 11.8.9, WordPress 7.2, WooCommerce 11.4.1, Storefront 4.6.2, 4 Demo-Produkte mit Bildern, MU-Plugin `woocommerce-proxmox` 1.0.0.
+- **Update** mit `-- --update`: **Exit 0**, 15:49:05–15:53:46; „WordPress is up to date at version 7.2“, Daten/Einstellungen/Zugangsdaten erhalten, Services aktiv, HTTP 200.
+- **Reboot** (`pct reboot 100`): HTTP 200 auf `/` nach 6 s; nginx/php8.4-fpm/mariadb `active,active,active`; gleiche IP `10.120.1.132`; `onboot: 1`; `/`, `/shop/`, `/wp-login.php`, `/manifest.webmanifest`, `/sw.js`, `/offline.html` jeweils HTTP 200.
+- **UI-Check** (`harness/ui_check.py`, Playwright): **78 OK, 0 Probleme** – Mobile 320/360/375/390/414/430 px + Desktop 1024/1280/1440/1920 px, Shop-Flow Startseite → Shop → Produkt → Warenkorb → Kasse → Login, Admin-Überläufe, PWA-Bausteine. Die Vorschaubilder `docs/preview.png` (1440×900) und `docs/preview-mobile.png` (390×844) stammen aus diesem frischen Lauf (anonym, ohne Admin-Leiste).
+- **PWA-/Offline-Check** (`harness/pwa_check.py` über `localhost`-Proxy): Secure Context `True`, Service Worker aktiv, Cache `wc-proxmox-v1` enthält `offline.html`, Offline-Reload zeigt „Du bist offline“, Online-Reload liefert wieder den Shop (`Mein Shop – Selbstgehosteter WooCommerce-Shop`). Einzige Konsolenmeldungen sind CORS-Artefakte des localhost-Proxys für Storefront-Fonts; direkt über die CT-IP sind die Fonts same-origin.
+- **Backup** mit `-- --backup /root/wc-fresh-backup.tar.gz`: **Exit 0**, 36 MB, enthält `database.sql`, `wp-content/`, `wp-config.php`, `install.env`.
+- **Status/Logs** über den veröffentlichten One-Liner: Services aktiv, HTTP-Checks 200, Versionen und Admin-Login werden angezeigt; `--logs 20` liefert nginx-Access-Log.
+- **Mock-Harness:** `bash harness/run.sh` → **237 passed, 0 failed** (inkl. `bash -n` und `shellcheck -S warning`).
+- Die Zugangsdaten des Testcontainers stehen bewusst nicht im README; sie liegen im CT unter `/etc/woocommerce/install.env` (root, 0600) und werden von `--status` angezeigt.
 
 ## Lizenz
 

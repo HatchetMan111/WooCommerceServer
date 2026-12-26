@@ -107,12 +107,19 @@ def main() -> int:
         finally:
             try:
                 ctx.set_offline(False)
+                # Chromium braucht kurz, bis der Netzwerk-Kontext wieder online ist –
+                # sonst kann der Reload direkt nach set_offline(False) mit ERR_ABORTED enden.
+                page.wait_for_timeout(1500)
             except Exception:
                 pass
 
         # Wieder online
         try:
-            page.reload(wait_until="domcontentloaded", timeout=20000)
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=20000)
+            except Exception:
+                page.wait_for_timeout(1000)
+                page.reload(wait_until="domcontentloaded", timeout=20000)
             page.wait_for_timeout(800)
             title = page.title()
             if title and "Mein Shop" in title:
